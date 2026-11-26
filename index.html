@@ -8438,6 +8438,478 @@
         applyWorkspaceSettingsToUI();
       }, 950);
     })();
+    // =========================================================================
+    // 🚀 v23.0 PATCH: PARCEL VERIFICATION FOR PENDING ITEMS (बकाया सामान मिलान)
+    // =========================================================================
+    (function enableV23PendingItemsParcelVerification() {
+      let delPendingModeMap = {};
+      let activeVerifyPendingList = [];
+
+      function buildPendingListForVerification(rec) {
+        if (Array.isArray(rec.verifiedPendingLog) && rec.verifiedPendingLog.length > 0) {
+          return JSON.parse(JSON.stringify(rec.verifiedPendingLog));
+        }
+        if (Array.isArray(rec.pendingItems) && rec.pendingItems.length > 0) {
+          return JSON.parse(JSON.stringify(rec.pendingItems));
+        }
+        const recIso = normalizeToISODate(rec.date);
+        return (currentBill.pendingItems || [])
+          .filter(p => normalizeToISODate(p.date) <= recIso)
+          .map(p => ({ ...p }));
+      }
+
+      window.openDeliveryVerifyModal = function(idx) {
+        const rec = historyLogs[idx];
+        if (!rec) return;
+        activeDeliveryIdx = idx;
+        delRowModeMap = {};
+        delPendingModeMap = {};
+
+        const alreadyVerified = rec.courierStatus && (
+          rec.courierStatus.includes("मिलान पूर्ण") ||
+          rec.courierStatus.includes("आंशिक") ||
+          rec.courierStatus.includes("Extra")
+        );
+
+        (rec.items || []).forEach((it, i) => {
+          if (it.checkedState) {
+            delRowModeMap[i] = it.checkedState;
+          } else if (alreadyVerified && it.receivedQty !== undefined) {
+            delRowModeMap[i] = (Number(it.receivedQty) === Number(it.qty)) ? "FULL" : "EDIT";
+          } else {
+            delRowModeMap[i] = "UNCHECKED";
+          }
+        });
+
+        activeVerifyPendingList = buildPendingListForVerification(rec);
+        activeVerifyPendingList.forEach((p, pIdx) => {
+          if (p.checkedState) {
+            delPendingModeMap[pIdx] = p.checkedState;
+          } else if (p.receivedQty !== undefined) {
+            delPendingModeMap[pIdx] = (Number(p.receivedQty) === Number(p.qty)) ? "FULL" : "EDIT";
+          } else {
+            delPendingModeMap[pIdx] = "UNCHECKED";
+          }
+        });
+
+        document.getElementById("delModalSubTitle").textContent =
+          `दिनांक: ${formatDDMMMYYYY(rec.date)} (${rec.id}) — ऑर्डर व पेंडिंग दोनों सामान गिनकर टिक करें!`;
+        document.getElementById("delCourierStatus").value = rec.courierStatus || "📝 Bill Sent to Delhi";
+        document.getElementById("delDocketInput").value = rec.docketNo || "";
+
+        renderDeliveryVerifyRows();
+        const modal = document.getElementById("deliveryVerifyModal");
+        modal.classList.remove("hidden");
+        modal.classList.add("flex");
+        pushModalHistoryState();
+      };
+
+      window.renderDeliveryVerifyRows = function() {
+        const rec = historyLogs[activeDeliveryIdx];
+        if (!rec) return;
+        const items = rec.items || [];
+        let checkedCount = 0;
+        const totalVerifyCount = items.length + activeVerifyPendingList.length;
+
+        const regularRowsHtml = items.map((it, i) => {
+          const mode = delRowModeMap[i] || "UNCHECKED";
+          if (mode !== "UNCHECKED") checkedCount++;
+
+          const recQty = mode === "UNCHECKED"
+            ? ""
+            : (it.receivedQty !== undefined ? Number(it.receivedQty) : Number(it.qty));
+
+          let statusHtml = `<span class="text-slate-400 font-bold">⏳ गिनती बाकी</span>`;
+          let rowBgClass = "";
+
+          if (mode === "FULL") {
+            statusHtml = `<span class="text-emerald-600 font-bold">✅ पूरा मिला</span>`;
+            rowBgClass = "bg-emerald-50/60 dark:bg-emerald-950/20";
+          } else if (mode === "EDIT") {
+            const diff = Number(recQty || 0) - Number(it.qty);
+            if (diff === 0) {
+              statusHtml = `<span class="text-emerald-600 font-bold">✅ पूरा मिला</span>`;
+              rowBgClass = "bg-emerald-50/60 dark:bg-emerald-950/20";
+            } else if (diff < 0) {
+              statusHtml = `<span class="text-red-600 font-bold">⚠️ ${Math.abs(diff)} कम (Pending)</span>`;
+              rowBgClass = "bg-red-50/60 dark:bg-red-950/20";
+            } else {
+              statusHtml = `<span class="text-blue-600 font-bold">➕ ${diff} Extra (+₹${diff * (it.rate || 0)})</span>`;
+              rowBgClass = "bg-blue-50/60 dark:bg-blue-950/20";
+            }
+          }
+
+          return `
+            <tr class="${rowBgClass}">
+              <td class="p-2 font-bold">${i + 1}. ${it.name} <span class="text-[10px] text-slate-400">(₹${it.rate})</span></td>
+              <td class="p-2 text-center font-bold text-sm">${it.qty}</td>
+              <td class="p-2 text-center">
+                <div class="inline-flex rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden text-[10.5px] font-bold shadow-xs">
+                  <button type="button" onclick="setDeliveryRowMode(${i}, 'FULL', ${it.qty})" class="px-2.5 py-1 transition ${mode === 'FULL' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-emerald-50'}">
+                    ${mode === 'FULL' ? '☑️ पूरा' : '☐ पूरा'}
+                  </button>
+                  <button type="button" onclick="setDeliveryRowMode(${i}, 'EDIT', ${it.qty})" class="px-2 py-1 border-l border-slate-300 dark:border-slate-600 transition ${mode === 'EDIT' ? 'bg-orange-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-orange-50'}">
+                    ✏️ कम/ज्यादा
+                  </button>
+                </div>
+              </td>
+              <td class="p-2 text-center">
+                <input type="number" id="delRecQty_${i}" value="${recQty}" placeholder="-" min="0" ${mode === 'EDIT' ? '' : 'readonly'} oninput="updateShortageOrExtraDisplay(${i}, ${it.qty}, ${it.rate || 0})" class="w-16 border rounded px-1.5 py-1 text-center font-bold ${mode === 'EDIT' ? 'bg-amber-50 border-orange-500 text-slate-900' : (mode === 'FULL' ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-400')}" />
+              </td>
+              <td class="p-2 text-center" id="delShortCell_${i}">${statusHtml}</td>
+            </tr>
+          `;
+        }).join("");
+
+        let pendingSectionHtml = "";
+        if (activeVerifyPendingList.length > 0) {
+          pendingSectionHtml += `
+            <tr class="bg-red-100/90 dark:bg-red-950/60 border-t-2 border-red-400">
+              <td colspan="5" class="px-2.5 py-1.5 font-extrabold text-red-900 dark:text-red-300 text-[11px]">
+                🔴 पिछला पेंडिंग सामान मिलान (Pending Items — यदि इस पार्सल में आ गया है तो टिक करें):
+              </td>
+            </tr>
+          `;
+
+          pendingSectionHtml += activeVerifyPendingList.map((p, pIdx) => {
+            const pMode = delPendingModeMap[pIdx] || "UNCHECKED";
+            if (pMode !== "UNCHECKED") checkedCount++;
+
+            const pQty = Number(p.qty) || 0;
+            const pRecQty = pMode === "UNCHECKED"
+              ? ""
+              : (p.receivedQty !== undefined ? Number(p.receivedQty) : pQty);
+
+            let pStatusHtml = `<span class="text-red-600 font-bold">⏳ पेंडिंग (नहीं मिला)</span>`;
+            let pBgClass = "bg-red-50/40 dark:bg-red-950/20";
+
+            if (pMode === "FULL") {
+              pStatusHtml = `<span class="text-emerald-600 font-bold">✅ पूरा आ गया (Clear)</span>`;
+              pBgClass = "bg-emerald-50/70 dark:bg-emerald-950/30";
+            } else if (pMode === "EDIT") {
+              const diff = Number(pRecQty || 0) - pQty;
+              if (diff === 0) {
+                pStatusHtml = `<span class="text-emerald-600 font-bold">✅ पूरा आ गया (Clear)</span>`;
+                pBgClass = "bg-emerald-50/70 dark:bg-emerald-950/30";
+              } else if (diff < 0) {
+                const rem = Math.abs(diff);
+                pStatusHtml = Number(pRecQty || 0) === 0
+                  ? `<span class="text-red-600 font-bold">❌ 0 मिला (${rem} बाकी)</span>`
+                  : `<span class="text-amber-700 font-bold">⚠️ ${pRecQty} मिला, ${rem} बाकी</span>`;
+                pBgClass = "bg-amber-50/70 dark:bg-amber-950/20";
+              } else {
+                pStatusHtml = `<span class="text-blue-600 font-bold">✅ पूरा + ${diff} Extra</span>`;
+                pBgClass = "bg-blue-50/60 dark:bg-blue-950/20";
+              }
+            }
+
+            return `
+              <tr class="${pBgClass} border-l-4 border-red-500">
+                <td class="p-2 font-bold">
+                  <span class="bg-red-600 text-white text-[9.5px] px-1.5 py-0.5 rounded mr-1">Pending</span>
+                  ${p.name}
+                  <div class="text-[10px] text-slate-500">तारीख: ${formatDDMMMYYYY(p.date)}</div>
+                </td>
+                <td class="p-2 text-center font-extrabold text-sm text-red-700 dark:text-red-400">${pQty}</td>
+                <td class="p-2 text-center">
+                  <div class="inline-flex rounded-lg border border-red-300 dark:border-red-700 overflow-hidden text-[10.5px] font-bold shadow-xs">
+                    <button type="button" onclick="setPendingDeliveryRowMode(${pIdx}, 'FULL', ${pQty})" class="px-2.5 py-1 transition ${pMode === 'FULL' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-emerald-50'}">
+                      ${pMode === 'FULL' ? '☑️ पूरा मिला' : '☐ पूरा मिला'}
+                    </button>
+                    <button type="button" onclick="setPendingDeliveryRowMode(${pIdx}, 'EDIT', ${pQty})" class="px-2 py-1 border-l border-red-300 dark:border-red-700 transition ${pMode === 'EDIT' ? 'bg-orange-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-orange-50'}">
+                      ✏️ कम/ज्यादा
+                    </button>
+                  </div>
+                </td>
+                <td class="p-2 text-center">
+                  <input type="number" id="delPendRecQty_${pIdx}" value="${pRecQty}" placeholder="-" min="0" ${pMode === 'EDIT' ? '' : 'readonly'} oninput="updatePendingShortageOrExtraDisplay(${pIdx}, ${pQty})" class="w-16 border rounded px-1.5 py-1 text-center font-bold ${pMode === 'EDIT' ? 'bg-amber-50 border-orange-500 text-slate-900' : (pMode === 'FULL' ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-400')}" />
+                </td>
+                <td class="p-2 text-center" id="delPendStatusCell_${pIdx}">${pStatusHtml}</td>
+              </tr>
+            `;
+          }).join("");
+        }
+
+        document.getElementById("delVerifyTableBody").innerHTML = regularRowsHtml + pendingSectionHtml;
+
+        const progEl = document.getElementById("delProgressCounterTxt");
+        if (progEl) {
+          progEl.textContent = `📊 गिनती प्रगति: ${checkedCount} / ${totalVerifyCount} सामान टिक किए गए`;
+          progEl.className = checkedCount === totalVerifyCount
+            ? "text-emerald-700 dark:text-emerald-400 font-bold"
+            : "text-orange-800 dark:text-amber-300 font-bold";
+        }
+      };
+
+      window.setPendingDeliveryRowMode = function(pIdx, clickedMode, pendingQty) {
+        const pItem = activeVerifyPendingList[pIdx];
+        if (!pItem) return;
+
+        if (clickedMode === "FULL") {
+          if (delPendingModeMap[pIdx] === "FULL") {
+            delPendingModeMap[pIdx] = "UNCHECKED";
+            delete pItem.receivedQty;
+            pItem.checkedState = "UNCHECKED";
+          } else {
+            delPendingModeMap[pIdx] = "FULL";
+            pItem.receivedQty = pendingQty;
+            pItem.checkedState = "FULL";
+          }
+        } else if (clickedMode === "EDIT") {
+          delPendingModeMap[pIdx] = "EDIT";
+          if (pItem.receivedQty === undefined) {
+            pItem.receivedQty = pendingQty;
+          }
+          pItem.checkedState = "EDIT";
+        }
+
+        const rec = historyLogs[activeDeliveryIdx];
+        const allItemsChecked = (rec?.items || []).every((_, idx) => delRowModeMap[idx] && delRowModeMap[idx] !== "UNCHECKED");
+        const allPendChecked = activeVerifyPendingList.every((_, idx) => delPendingModeMap[idx] && delPendingModeMap[idx] !== "UNCHECKED");
+        if (allItemsChecked && allPendChecked) {
+          document.getElementById("delCourierStatus").value = "✅ मिलान पूर्ण (Received)";
+        }
+
+        renderDeliveryVerifyRows();
+        if (clickedMode === "EDIT") {
+          const inp = document.getElementById(`delPendRecQty_${pIdx}`);
+          if (inp) { inp.focus(); inp.select(); }
+        }
+      };
+
+      window.updatePendingShortageOrExtraDisplay = function(pIdx, pendingQty) {
+        const pItem = activeVerifyPendingList[pIdx];
+        const recVal = parseInt(document.getElementById(`delPendRecQty_${pIdx}`)?.value, 10);
+        const actualRec = isNaN(recVal) ? 0 : recVal;
+        if (pItem) {
+          pItem.receivedQty = actualRec;
+          pItem.checkedState = "EDIT";
+        }
+        const diff = actualRec - pendingQty;
+        const cell = document.getElementById(`delPendStatusCell_${pIdx}`);
+        if (!cell) return;
+        if (diff === 0) {
+          cell.innerHTML = `<span class="text-emerald-600 font-bold">✅ पूरा आ गया (Clear)</span>`;
+        } else if (diff < 0) {
+          const rem = Math.abs(diff);
+          cell.innerHTML = actualRec === 0
+            ? `<span class="text-red-600 font-bold">❌ 0 मिला (${rem} बाकी)</span>`
+            : `<span class="text-amber-700 font-bold">⚠️ ${actualRec} मिला, ${rem} बाकी</span>`;
+        } else {
+          cell.innerHTML = `<span class="text-blue-600 font-bold">✅ पूरा + ${diff} Extra</span>`;
+        }
+      };
+
+      const prevMarkAllV23 = window.markAllDeliveryItemsComplete;
+      window.markAllDeliveryItemsComplete = function() {
+        if (typeof prevMarkAllV23 === "function") prevMarkAllV23();
+        activeVerifyPendingList.forEach((p, idx) => {
+          delPendingModeMap[idx] = "FULL";
+          p.receivedQty = Number(p.qty) || 0;
+          p.checkedState = "FULL";
+        });
+        document.getElementById("delCourierStatus").value = "✅ मिलान पूर्ण (Received)";
+        renderDeliveryVerifyRows();
+      };
+
+      const prevResetAllV23 = window.resetAllDeliveryItemsUnchecked;
+      window.resetAllDeliveryItemsUnchecked = function() {
+        if (typeof prevResetAllV23 === "function") prevResetAllV23();
+        activeVerifyPendingList.forEach((p, idx) => {
+          delPendingModeMap[idx] = "UNCHECKED";
+          delete p.receivedQty;
+          p.checkedState = "UNCHECKED";
+        });
+        renderDeliveryVerifyRows();
+      };
+
+      window.saveDeliveryVerification = function() {
+        if (activeDeliveryIdx === null) return;
+        const rec = historyLogs[activeDeliveryIdx];
+        if (!rec) return;
+
+        rec.courierStatus = document.getElementById("delCourierStatus").value;
+        rec.docketNo = document.getElementById("delDocketInput").value.trim();
+
+        const newShortages = [];
+        const newExtras = [];
+        let anyChecked = false;
+
+        (rec.items || []).forEach((it, i) => {
+          const mode = delRowModeMap[i] || "UNCHECKED";
+          it.checkedState = mode;
+          if (mode === "UNCHECKED") return;
+          anyChecked = true;
+
+          const rInput = document.getElementById(`delRecQty_${i}`);
+          const recQty = (mode === "FULL")
+            ? Number(it.qty)
+            : (rInput && rInput.value !== "" ? parseInt(rInput.value, 10) : Number(it.qty));
+
+          it.receivedQty = recQty;
+          const diff = recQty - Number(it.qty);
+          if (diff < 0) {
+            newShortages.push({ name: it.name, qty: Math.abs(diff), date: formatDDMMMYYYY(rec.date) });
+          } else if (diff > 0) {
+            newExtras.push({ name: it.name, qty: diff, rate: it.rate || 0, date: formatDDMMMYYYY(rec.date) });
+          }
+        });
+
+        const clearedPendingKeys = [];
+        const remainingPendingUpdates = [];
+
+        activeVerifyPendingList.forEach((p, pIdx) => {
+          const pMode = delPendingModeMap[pIdx] || "UNCHECKED";
+          p.checkedState = pMode;
+          const origQty = Number(p.qty) || 0;
+          const pNormName = String(p.name || "").trim();
+          const pNormDate = normalizeToISODate(p.date);
+
+          if (pMode === "UNCHECKED") {
+            p.receivedQty = 0;
+            remainingPendingUpdates.push({ name: p.name, qty: origQty, date: formatDDMMMYYYY(p.date) });
+            return;
+          }
+
+          anyChecked = true;
+          const pInput = document.getElementById(`delPendRecQty_${pIdx}`);
+          const recPendQty = (pMode === "FULL")
+            ? origQty
+            : (pInput && pInput.value !== "" ? parseInt(pInput.value, 10) : origQty);
+
+          p.receivedQty = recPendQty;
+          const diff = recPendQty - origQty;
+
+          if (diff >= 0) {
+            clearedPendingKeys.push({ name: pNormName, isoDate: pNormDate, label: `${p.name} (${origQty} pcs)` });
+            if (diff > 0) {
+              const catM = masterItems.find(m => m.name.trim() === pNormName);
+              newExtras.push({ name: p.name, qty: diff, rate: catM ? catM.rate : 0, date: formatDDMMMYYYY(rec.date) });
+            }
+          } else {
+            const remQty = Math.abs(diff);
+            remainingPendingUpdates.push({ name: p.name, qty: remQty, date: formatDDMMMYYYY(p.date) });
+          }
+        });
+
+        if (activeVerifyPendingList.length > 0) {
+          rec.verifiedPendingLog = JSON.parse(JSON.stringify(activeVerifyPendingList));
+        }
+
+        rec.extraItems = newExtras;
+
+        if (newShortages.length > 0 && newExtras.length > 0) {
+          rec.courierStatus = "⚠️ आंशिक / ➕ अतिरिक्त प्राप्त";
+        } else if (newShortages.length > 0) {
+          rec.courierStatus = "⚠️ आंशिक प्राप्त (Pending)";
+        } else if (newExtras.length > 0) {
+          rec.courierStatus = "➕ Extra Received (अतिरिक्त प्राप्त)";
+        } else if (anyChecked && (rec.courierStatus.includes("Bill Sent") || rec.courierStatus.includes("Dispatched"))) {
+          rec.courierStatus = "✅ मिलान पूर्ण (Received)";
+        }
+
+        const syncPendingArray = (arr) => {
+          let list = Array.isArray(arr) ? [...arr] : [];
+          clearedPendingKeys.forEach(clr => {
+            list = list.filter(x => !(String(x.name || "").trim() === clr.name && normalizeToISODate(x.date) === clr.isoDate));
+          });
+          remainingPendingUpdates.forEach(rem => {
+            const remIso = normalizeToISODate(rem.date);
+            const ex = list.find(x => String(x.name || "").trim() === String(rem.name || "").trim() && normalizeToISODate(x.date) === remIso);
+            if (ex) ex.qty = rem.qty;
+          });
+          return list;
+        };
+
+        currentBill.pendingItems = syncPendingArray(currentBill.pendingItems);
+
+        newShortages.forEach(sh => {
+          const ex = currentBill.pendingItems.find(p => String(p.name || "").trim() === String(sh.name || "").trim() && normalizeToISODate(p.date) === normalizeToISODate(sh.date));
+          if (ex) ex.qty = sh.qty;
+          else currentBill.pendingItems.push(sh);
+        });
+
+        const recIso = normalizeToISODate(rec.date);
+        const updatedNewerBills = [];
+        historyLogs.forEach((otherRec, oIdx) => {
+          if (oIdx === activeDeliveryIdx) return;
+          if (normalizeToISODate(otherRec.date) >= recIso && Array.isArray(otherRec.pendingItems) && otherRec.pendingItems.length > 0) {
+            const beforeLen = JSON.stringify(otherRec.pendingItems);
+            otherRec.pendingItems = syncPendingArray(otherRec.pendingItems);
+            if (JSON.stringify(otherRec.pendingItems) !== beforeLen) {
+              updatedNewerBills.push(otherRec);
+            }
+          }
+        });
+
+        if (newExtras.length > 0) {
+          const extraTxt = newExtras.map(x => `${x.name} (+${x.qty} Extra = ₹${x.qty * x.rate})`).join(", ");
+          const noteMsg = `पिछले बिल (${rec.id}, ${formatDDMMMYYYY(rec.date)}) में अतिरिक्त प्राप्त: ${extraTxt}`;
+          if (!currentBill.specialNote.includes(noteMsg)) {
+            currentBill.specialNote = currentBill.specialNote ? `${currentBill.specialNote} | ${noteMsg}` : noteMsg;
+            const noteEl = document.getElementById("specialNoteInput");
+            if (noteEl) noteEl.value = currentBill.specialNote;
+          }
+        }
+
+        if (rec.courierStatus && rec.courierStatus.includes("मिलान पूर्ण")) {
+          rec.isLocked = true;
+          rec.sendState = "SENT";
+          unlockedReqIds = unlockedReqIds.filter(id => id !== rec.id);
+          localStorage.setItem("pd_unlocked_reqs_v11", JSON.stringify(unlockedReqIds));
+          try {
+            const lockVault = JSON.parse(localStorage.getItem("pd_bill_lock_vault_v21") || "{}");
+            lockVault[rec.id] = { sendState: "SENT", isLocked: true };
+            localStorage.setItem("pd_bill_lock_vault_v21", JSON.stringify(lockVault));
+          } catch (e) {}
+        }
+
+        saveBillPhotosToVault(rec);
+        localStorage.setItem("pd_history_v10", JSON.stringify(historyLogs));
+        document.getElementById("deliveryVerifyModal").classList.add("hidden");
+        renderHistoryLogs();
+        renderExtraItemsAlertInBuilder();
+        refreshKpiSummaryCards();
+        updateA4Preview();
+        if (typeof renderPreviousRequisitionsCarousel === "function") renderPreviousRequisitionsCarousel();
+
+        const clearedMsg = clearedPendingKeys.length > 0 ? ` | पेंडिंग प्राप्त: ${clearedPendingKeys.map(c => c.label).join(", ")}` : "";
+        recordActivity(`📦 पार्सल मिलान (${rec.id}): ${rec.courierStatus}${clearedMsg} | कम: ${newShortages.length}, Extra: ${newExtras.length}`, rec);
+
+        if (APP_CONFIG.GAS_WEB_APP_URL) {
+          fetch(APP_CONFIG.GAS_WEB_APP_URL, {
+            method: "POST", mode: "no-cors",
+            body: JSON.stringify({
+              action: "saveRequisition",
+              pin: "5616",
+              record: rec,
+              actor: currentUser ? { name: currentUser.name, role: currentUser.role } : null
+            })
+          });
+
+          updatedNewerBills.forEach(nb => {
+            fetch(APP_CONFIG.GAS_WEB_APP_URL, {
+              method: "POST", mode: "no-cors",
+              body: JSON.stringify({ action: "saveRequisition", pin: "5616", record: nb })
+            });
+          });
+
+          if (currentBill && Array.isArray(currentBill.items) && currentBill.items.length > 0) {
+            fetch(APP_CONFIG.GAS_WEB_APP_URL, {
+              method: "POST", mode: "no-cors",
+              body: JSON.stringify({ action: "saveRequisition", pin: "5616", record: currentBill })
+            });
+          }
+        }
+
+        alert(
+          `✅ पार्सल मिलान सेव हो गया!\nस्थिति: ${rec.courierStatus}` +
+          (clearedPendingKeys.length > 0 ? `\n🟢 पेंडिंग सामान प्राप्त हो गया (अगले बिल व Google Sheet से हट गया): ${clearedPendingKeys.map(c => c.label).join(", ")}` : "") +
+          (newShortages.length > 0 ? `\n🔴 ${newShortages.length} कम मिले सामान Pending में जुड़ गए।` : "") +
+          (newExtras.length > 0 ? `\n➕ ${newExtras.length} अतिरिक्त (Extra) सामान अगले बिल के नोट में जुड़ गए।` : "")
+        );
+      };
+    })();
 
   </script>
 </body>
