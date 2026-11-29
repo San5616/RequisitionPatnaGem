@@ -4155,8 +4155,12 @@
       }
     }
 
-    function toggleSpecialNoteBoxVisibility()
-        let isPendingSectionFolded = false;
+        function toggleSpecialNoteBoxVisibility() {
+      isSpecialNoteFolded = !isSpecialNoteFolded;
+      applySpecialNoteFoldUI();
+    }
+
+    let isPendingSectionFolded = false;
     function togglePendingSectionBox(forceHide) {
       isPendingSectionFolded = (typeof forceHide === "boolean") ? forceHide : !isPendingSectionFolded;
       const body = document.getElementById("pendingSectionBody");
@@ -4172,10 +4176,7 @@
         if (sumTxt) sumTxt.textContent = `📌 Pending: ${pCount} आइटम${hasNote ? " • 📝 नोट लिखा है" : " • कोई नोट नहीं"}`;
       }
     }
- {
-      isSpecialNoteFolded = !isSpecialNoteFolded;
-      applySpecialNoteFoldUI();
-    }
+
 
     function openWorkspaceSettingsModal() {
       document.getElementById("wsChkShortcuts").checked = workspaceSettings.showQuickShortcuts;
